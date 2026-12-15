@@ -122,6 +122,8 @@ class VagrantConfigurator
       settings = SshUser.create_user(@machine_configurator, node, settings_result.value,
                                      @config.path, logger)
       @network_settings.add_network_configuration(node, settings)
+
+      next if NetworkChecker.configure_dns?(@machine_configurator, settings, logger).error?
       next if NetworkChecker.resources_available?(@machine_configurator, settings, logger).error?
 
       if @node_configurations[node].has_key?('disks')
