@@ -9,7 +9,9 @@ require_relative '../models/result'
 # This class checks the health of network resources
 module NetworkChecker
   NETWORK_RESOURCES_FILE_NAME = 'required-network-resources.yaml'
-
+  DNS_CONFIG_PATH = '/etc/systemd/resolved.conf.d/10-vagrant-host.conf'
+  HOST_IP_COMMAND = 'ip -4 route show default | cut -d" " -f3'
+  
   # Check all resources for availability
   # @return [Result::Base] success if all resources available
   def self.resources_available?(machine_configurator, machine, logger)
@@ -31,6 +33,48 @@ module NetworkChecker
 
     logger.debug('Network resources are available.')
     Result.ok(machine)
+  end
+  
+  # Configures DNS=host_ip and DNSSEC=no on the target virtual machine
+  # @return [Result::Base]
+  def self.configure_dns?(machine_configurator, machine, logger)
+    ip_result = fetch_host_ip(machine_configurator, machine, logger)
+    return ip_result unless ip_result.respond_to?(:success?) ? ip_result.success? : !ip_result.error?
+
+    ip = ip_result.value.to_s.strip
+    return Result.error('Default route returned an empty host IP.') if ip.empty?
+
+    conf_dir  = "/etc/systemd/resolved.conf.d"
+    conf_path = "#{conf_dir}/10-vagrant-host.conf"
+
+    cmd = [
+      "sudo install -d -m 0755 #{conf_dir}",
+      "printf %s\\\\n [Resolve] DNS=#{ip} DNSSEC=no | sudo tee #{conf_path} >/dev/null",
+      "sudo chmod 0644 #{conf_path}",
+      "sudo systemctl restart systemd-resolved"
+    ].join(" && ")
+
+
+    logger.debug("Configuring DNS on target machine with DNS=#{ip} and DNSSEC=no")
+    result = machine_configurator.run_command(machine, cmd, logger)
+    unless result.success?
+      return Result.error("Failed to configure DNS on target machine: #{result.value}")
+    end
+
+    logger.debug('DNS configuration completed.')
+    Result.ok(machine)
+  end
+
+  # @return [Result::Base]
+  def self.fetch_host_ip(machine_configurator, machine, logger)
+    logger.debug('Fetching host IP from target machine default route')
+    result = machine_configurator.run_command(machine, HOST_IP_COMMAND, logger)
+    return Result.error("Failed to determine host IP: #{result.value}") unless result.success?
+
+    ip = result.value.to_s.lines.first.to_s.strip
+    return Result.error('Default route returned an empty host IP.') if ip.empty?
+
+    Result.ok(ip)
   end
 
   # Load network resources from the user's configuration file if the file is available
